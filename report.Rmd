@@ -1,0 +1,287 @@
+---
+title: "Size, Shape and Sex in Palmer Archipelago Penguins"
+subtitle: "BIOS 611 Final Project"
+author: "Lucille"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  pdf_document:
+    number_sections: true
+    fig_caption: true
+geometry: margin=1in
+fontsize: 11pt
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \floatplacement{figure}{H}
+  - \floatplacement{table}{H}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      out.width = "85%", fig.align = "center")
+library(readr)
+library(dplyr)
+library(knitr)
+
+r <- function(f) read_csv(file.path("results", f), show_col_types = FALSE)
+peng      <- read_csv("data/derived/penguins_clean.csv", show_col_types = FALSE)
+summ      <- r("data_summary.csv")
+miss      <- r("missingness.csv")
+cors      <- r("bill_correlations.csv")
+iso       <- r("isotope_anova.csv")
+pca_var   <- r("pca_variance.csv")
+loadings  <- r("pca_loadings.csv")
+ksel      <- r("kmeans_selection.csv")
+xtab      <- r("kmeans_vs_species.csv")
+ari       <- r("kmeans_ari.csv")
+coefs     <- r("logit_coefficients.csv")
+perf      <- r("logit_performance.csv")
+
+f2 <- function(x) formatC(x, format = "f", digits = 2)
+pct <- function(x) paste0(round(100 * x), "%")
+n_raw <- miss$n_total[1]
+
+sex_diff <- peng %>% filter(!is.na(sex)) %>%
+  group_by(species) %>%
+  summarise(diff = mean(body_mass_g[sex == "male"]) - mean(body_mass_g[sex == "female"]),
+            p = t.test(body_mass_g ~ sex)$p.value, .groups = "drop")
+
+get_cor <- function(s) cors$r[cors$species == s]
+or <- function(term) coefs$estimate[coefs$term == term]
+p_full <- perf %>% filter(model == "Measurements + species")
+p_meas <- perf %>% filter(model == "Measurements only")
+```
+
+# Introduction
+
+This project uses one open dataset, the Palmer Penguins data, to ask six
+questions about how three Antarctic penguin species differ in body size, bill
+shape, diet and sex. Each figure answers one question. The analysis uses
+exploratory graphics plus three methods from the course: **principal
+component analysis (PCA)**, **k-means clustering** (assessed with silhouette
+widths and the adjusted Rand index), and **logistic regression** (assessed with
+cross-validation and a held-out test set).
+
+The whole analysis is reproducible: `make report.pdf` inside the project's
+Docker container downloads the data, runs every script and renders this
+document.
+
+# The data
+
+The data were collected by Dr. Kristen Gorman and the Palmer Station Long Term
+Ecological Research (LTER) program between 2007 and 2009 on three islands
+(Biscoe, Dream and Torgersen) in the Palmer Archipelago, Antarctica
+(Gorman, Williams & Fraser, 2014, *PLoS ONE* 9(3): e90081). They are
+distributed under a CC0 public-domain licence through the `palmerpenguins`
+R package (Horst, Hill & Gorman, 2020). We use the **raw** LTER export
+(`penguins_raw.csv`, `r n_raw` rows and 17 columns), not the pre-cleaned
+version, and do our own cleaning.
+
+Each row is one adult penguin sampled at the one-egg stage of nesting. The
+variables are:
+
+* **Identifiers and design:** study season, individual ID, species, island,
+  egg-laying date (we keep the year) and whether the nest completed a
+  two-egg clutch.
+* **Morphometrics:** bill ("culmen") length and depth (mm), flipper length
+  (mm) and body mass (g).
+* **Sex**, determined molecularly from blood samples.
+* **Blood stable isotopes:** $\delta^{15}$N and $\delta^{13}$C (per mil).
+  $\delta^{15}$N rises with trophic position (more fish relative to krill),
+  and $\delta^{13}$C reflects where the bird forages (for example inshore
+  vs. offshore). Together they summarise diet.
+
+**Cleaning.** We shortened species names, recoded sex, and parsed the
+egg date. `r miss$n_missing[miss$variable == "body_mass_g"]` birds have no
+body measurements at all and were dropped, leaving `r nrow(peng)` penguins.
+Sex is missing for `r miss$n_missing[miss$variable == "sex"]` birds and the
+isotopes for `r miss$n_missing[miss$variable == "delta15N"]`
+($\delta^{15}$N) and `r miss$n_missing[miss$variable == "delta13C"]`
+($\delta^{13}$C). Those birds are excluded only from the analyses that need
+those variables. Table 1 summarises the cleaned data.
+
+```{r tab-summary}
+kable(summ, format = "latex", booktabs = TRUE,
+      col.names = c("Species", "n", "Islands", "Bill length", "Bill depth",
+                    "Flipper", "Body mass", "% female"),
+      caption = "Cleaned data by species: mean (SD); lengths in mm, mass in g.")
+```
+
+The design is unbalanced in a way that matters for interpretation: Gentoo
+penguins were only sampled on Biscoe and Chinstraps only on Dream, while
+Adelies appear on all three islands. Species and island are therefore partly
+confounded, so we focus on species. The sexes are almost exactly balanced
+within each species.
+
+# Questions and figures
+
+## Q1. How are bill length and bill depth related?
+
+```{r fig1, fig.cap = "Bill length vs. depth. The pooled trend (dashed) is negative, but within every species (solid lines) it is positive."}
+include_graphics("figures/fig1_bill_simpson.png")
+```
+
+Pooling all penguins, longer bills are *shallower*
+(Pearson r = `r f2(get_cor("All species"))`). Within each species the
+relationship flips sign: r = `r f2(get_cor("Adelie"))` (Adelie),
+`r f2(get_cor("Chinstrap"))` (Chinstrap) and `r f2(get_cor("Gentoo"))`
+(Gentoo), all with p < 0.001. This is a textbook **Simpson's paradox**. Gentoos
+have long but shallow bills and Adelies short but deep ones, so the
+between-species difference reverses the within-species pattern, where bigger
+birds simply have bigger bills in both dimensions. Species is a confounder,
+and any model of bill shape that ignores it gives the wrong sign.
+
+## Q2. How does body mass differ by species and sex?
+
+```{r fig2, fig.cap = "Body mass by species and sex."}
+include_graphics("figures/fig2_body_mass.png")
+```
+
+Gentoos are much heavier than the other two species (mean
+`r round(mean(peng$body_mass_g[peng$species == "Gentoo"]))` g), while Adelies and Chinstraps
+are almost the same size. Males are heavier than females in every species.
+The gap is `r round(sex_diff$diff[sex_diff$species == "Adelie"])` g in
+Adelies, `r round(sex_diff$diff[sex_diff$species == "Chinstrap"])` g in
+Chinstraps and `r round(sex_diff$diff[sex_diff$species == "Gentoo"])` g in
+Gentoos (Welch t-tests, all p < 0.001). Because the sex difference sits on
+top of much larger species differences, a 4,500 g bird is probably a male if
+it is an Adelie but probably a female if it is a Gentoo. This suggests that
+sex should be easier to predict from measurements once species is known.
+Q6 tests this.
+
+## Q3. Do the species have different diets?
+
+```{r fig3, fig.cap = "Blood stable isotopes. Each species occupies a different region of isotope space."}
+include_graphics("figures/fig3_isotopes.png")
+```
+
+The species differ strongly in both isotopes (one-way ANOVA:
+$\delta^{15}$N F = `r round(iso$statistic[iso$response == "delta15N"], 1)`,
+$\delta^{13}$C F = `r round(iso$statistic[iso$response == "delta13C"], 1)`,
+both on 2 and `r iso$n[1] - 3` df, p < $10^{-50}$). Chinstraps sit at the
+highest $\delta^{15}$N and $\delta^{13}$C values, Gentoos at the lowest, and
+Adelies are intermediate with the widest spread. Taken at face value, the
+species forage at somewhat different trophic levels and locations, which is
+one way closely related species can coexist. Adelies overlap both other
+species, which fits their being sampled on all three islands.
+
+## Q4. Is there low-dimensional structure in the body measurements?
+
+```{r fig4, fig.cap = "PCA biplot of the four standardised measurements. Arrows show variable loadings."}
+include_graphics("figures/fig4_pca.png")
+```
+
+We standardised the four measurements, because they are on different scales
+(mm vs. g), and ran PCA. The first two components explain
+`r pct(pca_var$cum_prop[2])` of the variance (PC1 `r pct(pca_var$prop[1])`,
+PC2 `r pct(pca_var$prop[2])`). **PC1 is an overall size axis**: flipper
+length, body mass and bill length load positively
+(`r f2(loadings$PC1[loadings$variable == "flipper_length_mm"])`,
+`r f2(loadings$PC1[loadings$variable == "body_mass_g"])`,
+`r f2(loadings$PC1[loadings$variable == "bill_length_mm"])`) and bill depth
+negatively (`r f2(loadings$PC1[loadings$variable == "bill_depth_mm"])`). It
+separates the Gentoos completely from the other two species. **PC2 is a bill
+axis** dominated by bill depth and length. It is what partly separates
+Chinstraps (long bills) from Adelies (short bills), which are similar in size.
+
+## Q5. Without species labels, would clustering find the species?
+
+```{r fig5, fig.cap = "Choosing k for k-means (top) and the k = 3 solution plotted in PCA space (bottom), with colour for cluster and shape for true species."}
+include_graphics("figures/fig5_kmeans.png")
+```
+
+We ran k-means (50 random starts) on the standardised measurements for
+k = 1 to 8. The mean silhouette width is highest at
+**k = `r ari$k_silhouette_best`**
+(`r f2(ksel$mean_silhouette[ksel$k == ari$k_silhouette_best])`). In other
+words, the clearest structure in the data is "Gentoo vs. everyone else",
+consistent with PC1. The elbow plot also bends most at k = 2. If we instead
+fix k = 3 (the true number of species), the clusters agree well with species,
+with an adjusted Rand index (ARI) of `r f2(ari$ari_k3_species)`:
+
+```{r tab-kmeans}
+kable(xtab, format = "latex", booktabs = TRUE,
+      caption = "k-means (k = 3) cluster membership vs. true species.")
+```
+
+The Gentoo cluster is essentially perfect. The errors are between Adelies
+and Chinstraps, which overlap in size. Agreement with species x sex groups is
+much lower (ARI = `r f2(ari$ari_k3_species_sex)`), so the unsupervised
+structure is driven by species, not sex. The lesson is that unsupervised
+methods can recover well-separated groups but will not reliably split groups
+that differ mainly along a minor axis (here, bill shape).
+
+## Q6. Can we predict a penguin's sex from its measurements?
+
+```{r fig6, fig.cap = "ROC curves for two logistic regression models predicting sex (male = 1), evaluated on a held-out 30% test set.", out.width = "65%"}
+include_graphics("figures/fig6_roc.png")
+```
+
+We split the `r p_full$n_train + p_full$n_test` birds with known sex into a
+stratified 70% training set (n = `r p_full$n_train`) and 30% test set
+(n = `r p_full$n_test`). We fit two logistic regressions: one with the four
+measurements only, and one that also includes species.
+
+```{r tab-perf}
+perf %>%
+  transmute(Model = model,
+            `5-fold CV accuracy` = f2(cv5_accuracy),
+            `Test accuracy` = f2(test_accuracy),
+            `Test AUC` = f2(test_auc),
+            AIC = round(aic, 1)) %>%
+  kable(format = "latex", booktabs = TRUE, caption = "Performance of the sex classifiers.")
+```
+
+Both models predict sex well: about `r pct(p_full$cv5_accuracy)`
+cross-validated accuracy and a test AUC of `r f2(p_meas$test_auc)` without
+species and `r f2(p_full$test_auc)` with it. Adding species lowers the AIC
+by `r round(p_meas$aic - p_full$aic, 1)` points and improves the ranking of
+test birds (AUC). Accuracy at the 0.5 threshold is the same, so the gain is
+real but modest on a test set this small. In the full model, holding species
+and the other measurements fixed, the odds of being male multiply by
+`r f2(or("bill_depth_mm"))` per extra mm of bill depth,
+`r f2(or("bill_length_mm"))` per mm of bill length, and
+`r f2(or("body_mass_g")^100)` per 100 g of body mass. The species
+coefficients are strongly below 1. This means that, at a given size, a
+Chinstrap or Gentoo is less likely to be male than an Adelie, because "large"
+means something different for each species, the same issue we saw in Q1.
+(R warned that some fitted probabilities were numerically 0 or 1. This
+reflects near-perfect separation for some birds and does not affect the
+predictions.)
+
+# Conclusions and future directions
+
+* **Species dominates everything.** It drives the main axis of variation
+  (PC1), the clusters k-means finds, the diet differences seen in the
+  isotopes, and it can even reverse the sign of a correlation (Q1). Any
+  analysis of these birds needs to account for species.
+* **Gentoos are distinct; Adelies and Chinstraps are not, by size alone.**
+  Unsupervised clustering separates Gentoos perfectly but confuses some
+  Adelies and Chinstraps. Bill shape (PC2) carries most of the information
+  that distinguishes them.
+* **Sex is predictable from four simple measurements** with roughly 90%
+  accuracy, and species information sharpens the prediction. This could help
+  field researchers when molecular sexing is unavailable.
+
+**Limitations.** Species and island are confounded by the sampling design.
+The data come from only three seasons. The test set is small, so differences
+in accuracy of a few percent are within noise. Isotope interpretation is
+indirect.
+
+**Future directions.** (1) Use repeated cross-validation or the bootstrap to
+put confidence intervals on the classifier comparison. (2) Try non-linear
+methods from the course, for example gradient boosting, or t-SNE/UMAP for
+visualisation, and see whether they separate Adelies from Chinstraps better
+than k-means. (3) Add the isotopes and clutch completion as predictors and
+ask whether diet relates to breeding success. (4) Fit mixed models with year
+and island as random effects to separate species effects from
+sampling-site effects.
+
+# References
+
+* Gorman K.B., Williams T.D., Fraser W.R. (2014). Ecological sexual
+  dimorphism and environmental variability within a community of Antarctic
+  penguins (genus *Pygoscelis*). *PLoS ONE* 9(3): e90081.
+* Horst A.M., Hill A.P., Gorman K.B. (2020). *palmerpenguins: Palmer
+  Archipelago (Antarctica) penguin data.* R package.
+  https://allisonhorst.github.io/palmerpenguins/
