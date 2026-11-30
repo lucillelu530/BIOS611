@@ -37,14 +37,11 @@ You need [Docker](https://www.docker.com/) and git. Nothing else needs to be
 installed on your computer.
 
 ```bash
-# 1. Get the code
 git clone https://github.com/lucillelu530/BIOS611.git
 cd BIOS611
 
-# 2. Build the environment (first build takes several minutes)
 docker build . -t lucille-611
 
-# 3. Start RStudio Server, with this folder mounted inside the container
 docker run --rm -p 8787:8787 \
     -e PASSWORD=bios611 \
     -v "$(pwd)":/home/rstudio/project \
